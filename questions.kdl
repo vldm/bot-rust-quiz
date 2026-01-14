@@ -1,0 +1,94 @@
+question "borrow-checker" {
+    text "Which line causes a borrow checker error?"
+    type "line_selection"
+    code r#"fn main() {
+    let mut s = String::from("hello");
+    let r1 = &s;
+    let r2 = &s;
+    let r3 = &mut s; // Error here
+    println!("{}, {}, and {}", r1, r2, r3);
+}"#
+    correct-lines 4
+}
+
+question "ownership" {
+    text "What happens when running this code?"
+    type "multiple_choice"
+    code r#"fn main() {
+    let s1 = String::from("hello");
+    let s2 = s1;
+    println!("{}", s1);
+}"#
+    option "Compiles and prints hello"
+    option "Compiles and prints nothing"
+    option "Compilation Error (value used after move)"
+    correct-index 2
+}
+
+question "option-unwrap" {
+    text "What does this code panic on?"
+    type "multiple_choice"
+    code r#"fn main() {
+    let x: Option<i32> = None;
+    x.unwrap();
+}"#
+    option "Accessing null pointer"
+    option "Unwrapping a None value"
+    option "Integer overflow"
+    correct-index 1
+}
+
+question "mutability-error" {
+    text "Find the line that causes a compilation error (immutability violation):"
+    type "line_selection"
+    code r#"fn main() {
+    let x = 5;
+    println!("x is {}", x);
+    x = 10;
+}"#
+    correct-lines 3
+}
+
+question "type-mismatch" {
+    text "Find the line with the type mismatch:"
+    type "line_selection"
+    code r#"fn main() {
+    let active: bool = "true";
+    if active {
+        println!("Go!");
+    }
+}"#
+    correct-lines 1
+}
+
+question "missing-semicolon" {
+    text "Find the missing semicolon:"
+    type "line_selection"
+    code r#"fn main() {
+    let a = 10
+    let b = 20;
+    println!("{}", a + b);
+}"#
+    correct-lines 1
+}
+
+question "array-indexing" {
+    text "How do you access the first element of this vector?"
+    type "multiple_choice"
+    code r#"let v = vec![10, 20, 30];"#
+    option "v[0]"
+    option "v(0)"
+    option "v.first"
+    correct-index 0
+}
+
+question "semicolons" {
+    text "Select all lines that need semicolons:"
+    type "line_selection"
+    code r#"fn main() {
+    let a = 1
+    let b = 2
+    let c = 3;
+}"#
+    correct-lines 1 2
+}

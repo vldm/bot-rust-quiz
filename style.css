@@ -1,0 +1,8 @@
+/* Basic styles */
+body {
+    background-color: #1e1e1e;
+    color: #fff;
+    font-family: sans-serif;
+    margin: 0;
+}
+/* PrismJS Tomorrow Theme is loaded via CDN link in valid head, but we could import it here if we had scss */

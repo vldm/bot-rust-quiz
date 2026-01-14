@@ -1,0 +1,115 @@
+[package]
+name = "bot-rust-quiz"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies.anyhow]
+version = "1.0"
+optional = true
+
+[dependencies.knuffel]
+version = "3.2"
+optional = true
+
+[features]
+hydrate = ["leptos/hydrate", "leptos_meta/hydrate", "leptos_router/hydrate"]
+ssr = [
+    "leptos/ssr",
+    "leptos_meta/ssr",
+    "leptos_router/ssr",
+    "leptos_axum",
+    "dep:axum",
+    "dep:teloxide",
+    "dep:anyhow",
+    "dep:knuffel",
+    "dep:tokio",
+    "dep:tower",
+    "dep:tower-http",
+    "dep:tracing-subscriber",
+    "dep:dashmap",
+    "dep:rand",
+    "dep:tracing",
+    "dep:log",
+]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[package.metadata.leptos]
+# The name of the package (defaults to the crate name)
+name = "bot-rust-quiz"
+# The site root folder is where cargo-leptos generate all output. WARNING: all content of this folder will be erased on a rebuild. Use it in your server setup.
+site-root = "target/site"
+# The site-root relative folder where all compiled output (JS, WASM and CSS) is written
+site-pkg-dir = "pkg"
+# [Optional] The source CSS file. If it ends with .sass or .scss then it will be compiled by dart-sass into CSS. The css file is optimized with Lightning CSS before being written to <site-root>/<site-pkg-dir>/<style-file>.css
+style-file = "style.css"
+# Assets source dir. All files found here will be copied and synchronized to site-root.
+# The assets-dir cannot have a sub directory with the same name/path as site-pkg-dir.
+assets-dir = "static"
+# The IP and port (ex: 127.0.0.1:3000) where the server serves the content. Use it in your server setup.
+site-addr = "127.0.0.1:3000"
+# The port to use for automatic reload monitoring
+reload-port = 3001
+# [Optional] Command to use when running end2end tests. It will run in the background.
+end2end-cmd = "npx playwright test"
+#  The browserlist query used for optimizing the CSS.
+browserquery = "defaults"
+# Set by cargo-leptos CLI, but can be forced here.
+env = "DEV"
+# The features to use when compiling the bin target
+#
+# Optional. Can be over-ridden with the command line parameter --bin-features
+bin-features = ["ssr"]
+# If the --no-default-features flag should be used for compiling the bin target
+#
+# Optional. Defaults to false.
+bin-default-features = false
+# The features to use when compiling the lib target
+#
+# Optional. Can be over-ridden with the command line parameter --lib-features
+lib-features = ["hydrate"]
+# If the --no-default-features flag should be used for compiling the lib target
+#
+# Optional. Defaults to false.
+lib-default-features = false
+
+[dependencies]
+teloxide = { version = "0.12", default-features = false, features = ["macros", "rustls"], optional = true }
+axum = { version = "0.7", optional = true }
+tokio = { version = "1", features = ["full"], optional = true }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tower-http = { version = "0.5", features = ["fs", "trace", "cors"], optional = true }
+tower = { version = "0.4", features = ["util"], optional = true }
+tracing = { version = "0.1", optional = true }
+tracing-subscriber = { version = "0.3", features = ["env-filter"], optional = true }
+log = { version = "0.4", optional = true }
+rand = { version = "0.8", optional = true }
+dashmap = { version = "5.5", optional = true }
+leptos = { version = "0.6" }
+leptos_axum = { version = "0.6", optional = true }
+leptos_meta = "0.6"
+leptos_router = "0.6"
+wasm-bindgen = "0.2"
+console_error_panic_hook = "0.1"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = [
+    "Window",
+    "Location", 
+    "UrlSearchParams",
+    "Document",
+    "Element",
+    "Node",
+    "NodeList",
+    "HtmlCollection",
+    "Event",
+    "EventTarget",
+    "HtmlDivElement",
+    "HtmlSpanElement",
+    "HtmlButtonElement",
+    "HtmlInputElement",
+    "Text",
+    "Comment",
+    "DomTokenList"
+] }

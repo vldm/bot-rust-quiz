@@ -1,0 +1,313 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Rust Quiz Captcha</title>
+    <script src="https://telegram.org/js/telegram-web-app.js"></script>
+    <link href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css" rel="stylesheet" />
+    <style>
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background-color: var(--tg-theme-bg-color, #1e1e1e);
+            color: var(--tg-theme-text-color, #e0e0e0);
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            padding: 20px;
+            margin: 0;
+        }
+
+        .container {
+            width: 100%;
+            max-width: 600px;
+        }
+
+        h2 {
+            text-align: center;
+            margin-bottom: 20px;
+            color: var(--tg-theme-text-color, #fff);
+        }
+
+        .question-text {
+            font-size: 1.1em;
+            margin-bottom: 15px;
+        }
+
+        .code-block {
+            position: relative;
+            background: #2d2d2d;
+            border-radius: 8px;
+            overflow: hidden;
+            border: 1px solid #444;
+            cursor: pointer;
+        }
+
+        pre {
+            margin: 0 !important;
+            padding: 0 !important;
+        }
+
+        code {
+            font-family: 'Consolas', 'Monaco', 'Andale Mono', monospace;
+            font-size: 14px;
+            line-height: 1.5;
+            display: block;
+        }
+
+        .line {
+            display: block;
+            padding: 0 15px;
+            /* cursor: pointer; */
+            /* Set via JS if needed */
+        }
+
+        .line:hover {
+            background-color: rgba(255, 255, 255, 0.1);
+        }
+
+        .line.selected {
+            background-color: rgba(64, 167, 227, 0.3);
+            border-left: 3px solid #40a7e3;
+        }
+
+        .options-container {
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+            margin-top: 20px;
+        }
+
+        .option-btn {
+            padding: 12px;
+            background-color: var(--tg-theme-button-color, #2b5278);
+            color: var(--tg-theme-button-text-color, #fff);
+            border: 1px solid transparent;
+            border-radius: 6px;
+            cursor: pointer;
+            text-align: left;
+            font-size: 16px;
+            transition: all 0.2s;
+        }
+
+        .option-btn:hover {
+            opacity: 0.9;
+        }
+
+        .option-btn.selected {
+            background-color: var(--tg-theme-button-color, #40a7e3);
+            border-color: #fff;
+            transform: translateX(5px);
+        }
+
+        #submit-btn {
+            width: 100%;
+            margin-top: 20px;
+            padding: 12px;
+            background: #40a7e3;
+            color: white;
+            border: none;
+            border-radius: 6px;
+            cursor: pointer;
+            font-size: 16px;
+            font-weight: bold;
+            display: none;
+        }
+
+        #status {
+            margin-top: 20px;
+            font-weight: bold;
+            text-align: center;
+            min-height: 24px;
+        }
+
+        .error {
+            color: #ff6b6b;
+        }
+
+        .success {
+            color: #51cf66;
+        }
+
+        .loading {
+            text-align: center;
+            margin-top: 50px;
+        }
+    </style>
+</head>
+
+<body>
+    <div class="container" id="app">
+        <div class="loading">Loading Quiz...</div>
+    </div>
+    <div id="status"></div>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-rust.min.js"></script>
+    <script>
+        const tg = window.Telegram.WebApp;
+        tg.expand();
+
+        // Theme integration
+        document.body.style.backgroundColor = tg.themeParams.bg_color || '#1e1e1e';
+        document.body.style.color = tg.themeParams.text_color || '#e0e0e0';
+
+        const appDiv = document.getElementById('app');
+        const statusDiv = document.getElementById('status');
+
+        // State
+        let currentQuestion = null;
+        let selectedIndices = new Set(); // Store selected indices (lines or options)
+
+        async function init() {
+            try {
+                // Get params
+                const urlParams = new URLSearchParams(window.location.search);
+                // Fallback for testing
+                let user = tg.initDataUnsafe?.user;
+                let chat_id = urlParams.get('chat_id');
+
+                if (!user && urlParams.get('user_id')) {
+                    user = { id: parseInt(urlParams.get('user_id')) };
+                }
+
+                if (!user || !chat_id) {
+                    appDiv.innerHTML = '<p class="error">Error: Missing User or Chat ID.</p>';
+                    return;
+                }
+
+                const response = await fetch(`/api/quiz?user_id=${user.id}&chat_id=${chat_id}`);
+                if (!response.ok) throw new Error("Failed to load quiz");
+
+                currentQuestion = await response.json();
+                renderQuiz(currentQuestion, user.id, chat_id);
+
+            } catch (e) {
+                console.error(e);
+                appDiv.innerHTML = '<p class="error">Failed to load quiz. Please refresh.</p>';
+            }
+        }
+
+        function renderQuiz(q, userId, chatId) {
+            selectedIndices.clear();
+            let html = `<h2>${q.text}</h2>`;
+            let isMultipleChoice = q.question_type.type === 'MultipleChoice';
+
+            // Render Code
+            if (!isMultipleChoice) { // LineSelection
+                html += `<div class="code-block"><pre><code class="language-rust" id="code-display"></code></pre></div>`;
+            } else {
+                html += `<div class="code-block"><pre><code class="language-rust">${escapeHtml(q.code)}</code></pre></div>`;
+                html += `<div class="options-container"></div>`;
+            }
+
+            // Shared Submit Button
+            html += `<button id="submit-btn" style="display: none;">Verify Answer</button>`;
+
+            appDiv.innerHTML = html;
+
+            const submitBtn = document.getElementById('submit-btn');
+            submitBtn.onclick = () => submitAnswer(Array.from(selectedIndices), userId, chatId);
+
+            if (!isMultipleChoice) {
+                renderInteractiveCode(q.code);
+            } else {
+                Prism.highlightAllUnder(appDiv);
+                const optionsDiv = appDiv.querySelector('.options-container');
+                let options = q.question_type.options || []; // Corrected access for new struct
+
+                options.forEach((opt, idx) => {
+                    const btn = document.createElement('button');
+                    btn.className = 'option-btn';
+                    btn.innerText = opt;
+                    btn.onclick = () => {
+                        toggleSelection(idx, btn, 'selected');
+                        submitBtn.style.display = selectedIndices.size > 0 ? 'block' : 'none';
+                    };
+                    optionsDiv.appendChild(btn);
+                });
+            }
+        }
+
+        function renderInteractiveCode(code) {
+            const codeContainer = document.getElementById('code-display');
+            const lines = code.split('\n');
+            const submitBtn = document.getElementById('submit-btn');
+
+            lines.forEach((lineContent, index) => {
+                const lineDiv = document.createElement('div');
+                lineDiv.className = 'line';
+                lineDiv.innerHTML = Prism.highlight(lineContent, Prism.languages.rust, 'rust') || '&nbsp;';
+                if (lineDiv.innerHTML === '') lineDiv.innerHTML = '&nbsp;';
+
+                lineDiv.onclick = () => {
+                    toggleSelection(index, lineDiv, 'selected');
+                    submitBtn.style.display = selectedIndices.size > 0 ? 'block' : 'none';
+                };
+                codeContainer.appendChild(lineDiv);
+            });
+        }
+
+        function toggleSelection(index, element, className) {
+            if (selectedIndices.has(index)) {
+                selectedIndices.delete(index);
+                element.classList.remove(className);
+            } else {
+                selectedIndices.add(index);
+                element.classList.add(className);
+            }
+        }
+
+        async function submitAnswer(answers, userId, chatId) {
+            if (answers.length === 0) return;
+
+            statusDiv.innerText = "Verifying...";
+            statusDiv.className = "";
+            const submitBtn = document.getElementById('submit-btn');
+            submitBtn.disabled = true;
+
+            try {
+                const response = await fetch('/api/verify', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        user_id: userId,
+                        chat_id: parseInt(chatId),
+                        answers: answers // Send array
+                    })
+                });
+
+                const result = await response.json();
+
+                if (result.success) {
+                    statusDiv.innerText = result.message;
+                    statusDiv.className = "success";
+                    setTimeout(() => tg.close(), 2000);
+                } else {
+                    statusDiv.innerText = result.message;
+                    statusDiv.className = "error";
+                    submitBtn.disabled = false;
+                }
+            } catch (e) {
+                statusDiv.innerText = "Network Error";
+                statusDiv.className = "error";
+                submitBtn.disabled = false;
+            }
+        }
+
+        function escapeHtml(text) {
+            return text
+                .replace(/&/g, "&amp;")
+                .replace(/</g, "&lt;")
+                .replace(/>/g, "&gt;")
+                .replace(/"/g, "&quot;")
+                .replace(/'/g, "&#039;");
+        }
+
+        // Start
+        init();
+    </script>
+</body>
+
+</html>
