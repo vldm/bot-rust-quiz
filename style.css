@@ -2,7 +2,81 @@
 body {
     background-color: #1e1e1e;
     color: #fff;
-    font-family: sans-serif;
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
     margin: 0;
+    line-height: 1.6;
 }
-/* PrismJS Tomorrow Theme is loaded via CDN link in valid head, but we could import it here if we had scss */
+
+.container {
+    max-width: 600px;
+    margin: 0 auto;
+    padding: 20px;
+}
+
+.verify-btn {
+    width: 100%;
+    margin-top: 20px;
+    padding: 14px;
+    background: #40a7e3;
+    border: none;
+    border-radius: 8px;
+    color: white;
+    cursor: pointer;
+    font-size: 16px;
+    font-weight: 600;
+    transition: all 0.25s cubic-bezier(0.4, 0, 0.2, 1);
+    box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1), 0 1px 3px rgba(0, 0, 0, 0.08);
+    display: block;
+    text-align: center;
+    user-select: none;
+}
+
+.verify-btn:hover {
+    background: #3598d6;
+    transform: translateY(-2px);
+    box-shadow: 0 7px 14px rgba(0, 0, 0, 0.12), 0 3px 6px rgba(0, 0, 0, 0.08);
+}
+
+.verify-btn:active {
+    transform: translateY(1px);
+    background: #2d82b7;
+    box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
+}
+
+.quiz-view {
+    transition: all 0.4s cubic-bezier(0.4, 0, 0.2, 1);
+    opacity: 1;
+    transform: translateY(0);
+}
+
+.quiz-view.transitioning {
+    opacity: 0;
+    transform: translateY(15px);
+}
+
+.message-incorrect {
+    color: #ff6b6b;
+    font-weight: 600;
+    padding: 10px;
+    border-radius: 6px;
+    background: rgba(255, 107, 107, 0.1);
+    margin-top: 15px;
+}
+
+.message-success {
+    color: #51cf66;
+    font-weight: 600;
+    padding: 10px;
+    border-radius: 6px;
+    background: rgba(81, 207, 102, 0.1);
+    margin-top: 15px;
+}
+
+.message-info {
+    color: #4dabf7;
+    font-weight: 600;
+    padding: 10px;
+    border-radius: 6px;
+    background: rgba(77, 171, 247, 0.1);
+    margin-top: 15px;
+}

@@ -20,8 +20,8 @@ struct KdlQuestion {
     code: String,
     #[knuffel(child, unwrap(arguments))]
     correct_lines: Option<Vec<usize>>,
-    #[knuffel(child, unwrap(argument))]
-    correct_index: Option<usize>,
+    #[knuffel(child, unwrap(arguments))]
+    correct_indices: Option<Vec<usize>>,
     #[knuffel(children(name = "option"))]
     options: Vec<KdlOption>,
 }
@@ -50,14 +50,16 @@ pub fn load_questions(path: impl AsRef<Path>) -> Result<Vec<Question>> {
                 }
             }
             "multiple_choice" => {
-                if let Some(idx) = q.correct_index {
-                    let options = q.options.into_iter().map(|o| o.text).collect();
-                    QuestionType::MultipleChoice {
-                        options,
-                        correct_indices: vec![idx],
-                    }
+                let indices = if let Some(indices) = q.correct_indices {
+                    indices
                 } else {
                     continue;
+                };
+
+                let options = q.options.into_iter().map(|o| o.text).collect();
+                QuestionType::MultipleChoice {
+                    options,
+                    correct_indices: indices,
                 }
             }
             _ => continue,
@@ -66,7 +68,7 @@ pub fn load_questions(path: impl AsRef<Path>) -> Result<Vec<Question>> {
         questions.push(Question {
             id: q.id,
             text: q.text,
-            code: q.code.trim().to_string(),
+            code: q.code,
             question_type,
         });
     }

@@ -2,30 +2,19 @@ use leptos::*;
 use leptos_meta::*;
 use serde::{Deserialize, Serialize};
 
-#[cfg(feature = "ssr")]
-pub mod server {
-    use crate::quiz::store::SessionStore;
-    use leptos_axum::extract;
-    use axum::Extension;
-
-    pub async fn get_session_store() -> SessionStore {
-        let extension: Extension<SessionStore> = extract().await.unwrap();
-        extension.0
-    }
-}
 
 use crate::quiz::types::{Question, QuestionType};
 
 #[server(GetQuiz, "/api/quiz")]
-pub async fn get_random_question(user_id: u64, chat_id: i64) -> Result<Question, ServerFnError> {
+pub async fn get_random_question(session_hash: String) -> Result<Question, ServerFnError> {
     #[cfg(feature = "ssr")]
     {
-        get_random_question_ssr(user_id, chat_id).await
+        get_random_question_ssr(session_hash).await
     }
 }
 
 #[cfg(feature = "ssr")]
-async fn get_random_question_ssr(user_id: u64, chat_id: i64) -> Result<Question, ServerFnError> {
+async fn get_random_question_ssr(session_hash: String) -> Result<Question, ServerFnError> {
     use crate::quiz::store::SessionStore;
     use leptos_axum::extract;
     use axum::Extension;
@@ -34,6 +23,15 @@ async fn get_random_question_ssr(user_id: u64, chat_id: i64) -> Result<Question,
 
     let store = extract::<Extension<SessionStore>>().await?.0;
     let questions = extract::<Extension<Arc<Vec<Question>>>>().await?.0;
+    let session_key = if session_hash == "debug" {
+        store.ensure_debug_session()
+    } else {
+        session_hash
+    };
+
+    let Some(mut session) = store.get_session(&session_key) else {
+        return Err(ServerFnError::new("Invalid session"));
+    };
     
     // Pick a random question from the loaded list
     // Fallback to error question if empty
@@ -41,95 +39,227 @@ async fn get_random_question_ssr(user_id: u64, chat_id: i64) -> Result<Question,
         let mut rng = rand::thread_rng();
         match questions.choose(&mut rng) {
             Some(q) => q.clone(),
-            None => Question {
-                id: "error".to_string(),
-                text: "Error: No questions loaded.".to_string(),
-                code: String::new(),
-                question_type: crate::quiz::types::QuestionType::MultipleChoice {
-                    options: vec![],
-                    correct_indices: vec![],
+            None => {
+                log::warn!("Question pool is empty, using fallback error question");
+                Question {
+                    id: "error".to_string(),
+                    text: "Error: No questions loaded.".to_string(),
+                    code: String::new(),
+                    question_type: crate::quiz::types::QuestionType::MultipleChoice {
+                        options: vec![],
+                        correct_indices: vec![],
+                    }
                 }
             }
         }
     };
 
-    store.start_session(user_id, chat_id, question.clone());
-    
-    Ok(question)
+    session.question = Some(question.clone());
+    store.update_session(&session_key, session);
+
+    Ok(sanitize_question(&question))
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct VerificationResult {
     pub success: bool,
     pub message: String,
+    pub next_question: Option<Question>,
+    pub progress: Option<(usize, usize)>,
 }
 
-#[server(VerifyAnswer, "/api/verify")]
-pub async fn verify_answer(user_id: u64, chat_id: i64, answers: Vec<usize>) -> Result<VerificationResult, ServerFnError> {
+fn sanitize_question(question: &Question) -> Question {
+    match &question.question_type {
+        QuestionType::LineSelection { .. } => Question {
+            question_type: QuestionType::LineSelection {
+                correct_lines: vec![],
+            },
+            ..question.clone()
+        },
+        QuestionType::MultipleChoice { options, .. } => Question {
+            question_type: QuestionType::MultipleChoice {
+                options: options.clone(),
+                correct_indices: vec![],
+            },
+            ..question.clone()
+        },
+    }
+}
+
+#[server]
+pub async fn verify_answer(session_hash: String, answers: Vec<usize>) -> Result<VerificationResult, ServerFnError> {
     #[cfg(feature = "ssr")]
     {
-        verify_answer_ssr(user_id, chat_id, answers).await
+        verify_answer_ssr(session_hash, answers).await
     }
 }
 
 #[cfg(feature = "ssr")]
-async fn verify_answer_ssr(user_id: u64, chat_id: i64, answers: Vec<usize>) -> Result<VerificationResult, ServerFnError> {
+async fn verify_answer_ssr(session_hash: String, answers: Vec<usize>) -> Result<VerificationResult, ServerFnError> {
     use crate::quiz::types::QuestionType;
     use crate::quiz::store::SessionStore;
     use leptos_axum::extract;
     use axum::Extension;
     use teloxide::prelude::*;
     use teloxide::types::{ChatId, ChatPermissions, UserId};
+    use std::sync::Arc;
+    use rand::seq::SliceRandom;
     
     let store = extract::<Extension<SessionStore>>().await?.0;
     // We also need the BOT. It should be in the layer.
     let bot = extract::<Extension<Bot>>().await?.0;
+    let questions_pool = extract::<Extension<Arc<Vec<Question>>>>().await?.0;
 
-    if let Some(session) = store.get_session(user_id) {
-        let is_correct = match &session.question.question_type {
+    // Use a block to Scope the session read/write to avoid deadlocks or holding refs too long
+    // But dashmap handles concurrency well. 
+    // We need to update the session if correct.
+    
+    if let Some(mut session) = store.get_session(&session_hash) {
+        let question = match session.question.clone() {
+            Some(q) => q,
+            None => {
+                log::warn!("Session {} is missing a question", session_hash);
+                return Ok(VerificationResult {
+                    success: false,
+                    message: "Session has no active question.".to_string(),
+                    next_question: None,
+                    progress: None,
+                });
+            }
+        };
+
+        let is_correct = match &question.question_type {
             QuestionType::LineSelection { correct_lines } => {
                 let mut user_ans = answers.clone();
                 let mut correct = correct_lines.clone();
                 user_ans.sort_unstable();
                 correct.sort_unstable();
-                user_ans == correct
+                let res = user_ans == correct;
+                log::info!("Verification [LineSelection]: user={:?}, correct={:?}, match={}", user_ans, correct, res);
+                res
             }
             QuestionType::MultipleChoice { correct_indices, .. } => {
                 let mut user_ans = answers.clone();
                 let mut correct = correct_indices.clone();
                 user_ans.sort_unstable();
                 correct.sort_unstable();
-                user_ans == correct
+                let res = user_ans == correct;
+                log::info!("Verification [MultipleChoice]: user={:?}, correct={:?}, match={}", user_ans, correct, res);
+                res
             }
         };
 
         if is_correct {
-            // Debug mode check
-            if chat_id == 0 {
-                store.remove_session(user_id);
-                return Ok(VerificationResult { success: true, message: "Verified (Debug Mode)!".to_string() });
-            }
-
-             let user_id_tel = UserId(user_id);
-             let chat_id_tel = ChatId(chat_id);
-             let permissions = ChatPermissions::all();
+            session.correct_count += 1;
+            log::info!("Correct answer! Progress: {}/{}", session.correct_count, session.target_count);
             
-            match bot.restrict_chat_member(chat_id_tel, user_id_tel, permissions).await {
-                Ok(_) => {
-                    let _ = bot.send_message(chat_id_tel, format!("User verified!")).await;
-                    store.remove_session(user_id);
-                    return Ok(VerificationResult { success: true, message: "Verified!".to_string() });
+            // Check if target reached
+            if session.correct_count >= session.target_count {
+                log::info!("User {} fully verified!", session.user_id);
+                // Verified!
+                // Debug mode check
+                if session.chat_id == 0 {
+                    store.remove_session(&session_hash);
+                    return Ok(VerificationResult { 
+                        success: true, 
+                        message: "Verified (Debug Mode)!".to_string(), 
+                        next_question: None,
+                        progress: Some((session.correct_count, session.target_count))
+                    });
                 }
-                Err(_e) => {
-                    return Ok(VerificationResult { success: true, message: "Verified but failed to unmute.".to_string() });
+
+                 let user_id_tel = UserId(session.user_id);
+                 let chat_id_tel = ChatId(session.chat_id);
+                 let permissions = ChatPermissions::all();
+                
+                    match bot.restrict_chat_member(chat_id_tel, user_id_tel, permissions).await {
+                        Ok(_) => {
+                            // Fix: Send success message and delete it after 5 seconds to reduce spam
+                            let msg_result = bot.send_message(chat_id_tel, format!("User <a href=\"tg://user?id={}\">{}</a> verified!", session.user_id, session.user_id))
+                                .parse_mode(teloxide::types::ParseMode::Html)
+                                .await;
+                            
+                            if let Ok(msg) = msg_result {
+                                let bot_clone = bot.clone();
+                                let chat_id_clone = chat_id_tel;
+                                let msg_id = msg.id;
+                                tokio::spawn(async move {
+                                    tokio::time::sleep(tokio::time::Duration::from_secs(5)).await;
+                                    let _ = bot_clone.delete_message(chat_id_clone, msg_id).await;
+                                });
+                            }
+
+                            store.remove_session(&session_hash);
+                            return Ok(VerificationResult { 
+                                success: true, 
+                                message: "Verified!".to_string(),
+                                next_question: None,
+                                progress: None
+                            });
+                        }
+                            Err(e) => {
+                                log::error!("Failed to unmute user {}: {:?}", session.user_id, e);
+                                store.remove_session(&session_hash); // Remove anyway so they aren't stuck? Or maybe keep?
+                             return Ok(VerificationResult { 
+                                 success: true, 
+                                 message: "Verified but failed to unmute.".to_string(),
+                                 next_question: None,
+                                 progress: None
+                             });
+                        }
                 }
+            } else {
+                // Not yet reached, send next question
+                // Pick new random question
+                let question: Question = {
+                    let mut rng = rand::thread_rng();
+                    match questions_pool.choose(&mut rng) {
+                        Some(q) => q.clone(),
+                        None => {
+                            log::warn!("Question pool empty when requesting next question");
+                            session.question.clone().unwrap_or_else(|| Question {
+                                id: "error".to_string(),
+                                text: "Error: No questions loaded.".to_string(),
+                                code: String::new(),
+                                question_type: QuestionType::MultipleChoice {
+                                    options: vec![],
+                                    correct_indices: vec![],
+                                },
+                            })
+                        }
+                    }
+                };
+                
+                // Update session
+                let mut new_session = session.clone();
+                new_session.question = Some(question.clone());
+                store.update_session(&session_hash, new_session);
+                
+                return Ok(VerificationResult {
+                    success: true,
+                    message: "Correct! Next question...".to_string(),
+                    next_question: Some(sanitize_question(&question)),
+                    progress: Some((session.correct_count, session.target_count))
+                });
             }
         } else {
-             return Ok(VerificationResult { success: false, message: "Incorrect.".to_string() });
+             log::warn!("Incorrect answer from user {}. Verification failed.", session.user_id);
+             store.remove_session(&session_hash); // STOP validation on first fail
+             return Ok(VerificationResult { 
+                 success: false,
+                 message: "Incorrect answer. Verification failed.".to_string(),
+                 next_question: None,
+                 progress: Some((session.correct_count, session.target_count))
+             });
         }
     }
     
-    Ok(VerificationResult { success: false, message: "Session expired.".to_string() })
+    Ok(VerificationResult { 
+        success: false, 
+        message: "Session expired.".to_string(),
+        next_question: None,
+        progress: None
+    })
 }
 
 
@@ -167,43 +297,49 @@ fn DebugPage() -> impl IntoView {
 
 #[component]
 fn QuizPage(#[prop(optional)] debug: bool) -> impl IntoView {
-    let (user_chat, set_user_chat) = create_signal(None::<(u64, i64)>);
+    let query = use_query_map();
     
-    // On mount, read query params or init debug
-    create_effect(move |_| {
+    // Derived memo for session token - stable on server and client
+    let session_token = create_memo(move |_| {
         if debug {
-            set_user_chat.set(Some((0, 0)));
-            return;
-        }
-
-        let location = window().location();
-        let search = location.search().unwrap_or_default();
-        let params = web_sys::UrlSearchParams::new_with_str(&search).unwrap();
-        
-        let chat_id = params.get("chat_id").and_then(|s: String| s.parse::<i64>().ok());
-        let user_id = params.get("user_id").and_then(|s: String| s.parse::<u64>().ok());
-        // In real app, check tg.initDataUnsafe
-        
-        if let (Some(u), Some(c)) = (user_id, chat_id) {
-            set_user_chat.set(Some((u, c)));
+            Some("debug".to_string())
+        } else {
+            query.get().get("session").map(|s| s.to_string())
         }
     });
 
+    let (current_question, set_current_question) = create_signal(None::<Question>);
+    let (progress, set_progress) = create_signal(None::<(usize, usize)>);
+    let (is_transitioning, set_is_transitioning) = create_signal(false);
+    
     let quiz_resource = create_resource(
-        move || user_chat.get(),
-        move |params| async move {
-            match params {
-                Some((u, c)) => get_random_question(u, c).await,
-                None => Err(ServerFnError::new("Missing params")),
+        move || session_token.get(),
+        move |token| async move {
+            match token {
+                Some(session) => {
+                    leptos::logging::log!("Fetching question for session={}", session);
+                    get_random_question(session).await
+                },
+                None => {
+                    leptos::logging::log!("No session token, cannot fetch question");
+                    Err(ServerFnError::new("Missing session token"))
+                },
             }
         }
     );
     
-    let verify_action = create_action(move |input: &(u64, i64, Vec<usize>)| {
-        let (u, c, ans) = input.clone();
-        async move { verify_answer(u, c, ans).await }
+    // Synchronize current_question with resource on initial load
+    create_effect(move |_| {
+        if let Some(Ok(q)) = quiz_resource.get() {
+            if current_question.get_untracked().is_none() {
+                set_current_question.set(Some(q));
+                if progress.get_untracked().is_none() {
+                    set_progress.set(Some((0, if debug { 1000 } else { 2 })));
+                }
+            }
+        }
     });
-
+    
     let (selected, set_selected) = create_signal(std::collections::HashSet::new());
 
     let toggle_selection = move |idx: usize| {
@@ -215,60 +351,117 @@ fn QuizPage(#[prop(optional)] debug: bool) -> impl IntoView {
             }
         });
     };
+    
+    let verify_action = create_action(move |input: &(String, Vec<usize>)| {
+        let (session, ans) = input.clone();
+        async move { verify_answer(session, ans).await }
+    });
+
+    // Handle verification result
+    create_effect(move |_| {
+        if let Some(result) = verify_action.value().get() {
+            if let Ok(r) = result {
+                if let Some(prog) = r.progress {
+                    set_progress.set(Some(prog));
+                }
+                
+                if let Some(next_q) = r.next_question {
+                    set_selected.set(std::collections::HashSet::new());
+                    set_is_transitioning.set(true);
+                    
+                    set_timeout(move || {
+                        set_current_question.set(Some(next_q));
+                        set_is_transitioning.set(false);
+                        
+                        request_animation_frame(move || {
+                            let _ = js_sys::eval("Prism.highlightAll()");
+                        });
+                    }, std::time::Duration::from_millis(500));
+                }
+            }
+        }
+    });
 
     view! {
-        <div class="container" style="max-width: 600px; margin: 0 auto; padding: 20px; font-family: sans-serif; background: #1e1e1e; color: #fff; min-height: 100vh;">
-            <Suspense fallback=move || view! { <p>"Loading Quiz..."</p> }>
-                {move || {
-                    let resource = quiz_resource.get();
-                     // Check if resource is loading or has error due to missing params
-                    match resource {
-                        Some(Ok(q)) => {
-                             // Re-run prism highlighting after render
-                             request_animation_frame(move || {
-                                 let _ = js_sys::eval("Prism.highlightAll()");
-                             });
+        <div class="container">
+            <Transition fallback=move || view! { <p>"Loading Quiz..."</p> }>
+                <div class=move || if is_transitioning.get() { "quiz-view transitioning" } else { "quiz-view" }>
+                    {move || {
+                        let question_opt = current_question.get();
+                        let prog = progress.get();
+                        let session_param = session_token.get();
+                        
+                        match question_opt {
+                            Some(q) => {
+                                request_animation_frame(move || {
+                                    let _ = js_sys::eval("Prism.highlightAll()");
+                                });
 
-                             view! {
-                                <h2>{q.text.clone()}</h2>
-                                <div class="code-block" style="background: #2d2d2d; border-radius: 8px; padding: 10px;">
-                                    {render_code_view(q.clone(), selected, toggle_selection)}
-                                </div>
-                                <button 
-                                    style="width: 100%; margin-top: 20px; padding: 12px; background: #40a7e3; border: none; border-radius: 6px; color: white; cursor: pointer;"
-                                    on:click=move |_| {
-                                        if let Some((u, c)) = user_chat.get() {
-                                            let ans: Vec<usize> = selected.get().into_iter().collect();
-                                            verify_action.dispatch((u, c, ans));
-                                        }
-                                    }
-                                >
-                                    "Verify Answer"
-                                </button>
-                                {move || verify_action.value().get().map(|res| match res {
-                                    Ok(r) => view! { <p style="color: lightgreen">{r.message}</p> },
-                                    Err(_) => view! { <p style="color: red">"Error"</p> },
-                                })}
-                             }.into_view()
-                        },
-                        // Case: Error (likely missing params) or not yet loaded properly
-                        Some(Err(_)) | None => {
-                             // Show "Start Debug" button if no user_chat
-                             if user_chat.get().is_none() {
-                                 view! {
-                                     <div style="text-align: center; margin-top: 50px;">
-                                         <p>"No Telegram session found."</p>
-                                         <p>"Use /debug for local testing."</p>
-                                     </div>
-                                 }.into_view()
-                             } else {
-                                  // We have params but still error?
-                                  view! { <p>"Error loading quiz."</p> }.into_view()
-                             }
+                                view! {
+                                    <div>
+                                        {move || prog.map(|(current, target)| {
+                                            if target < 100 {
+                                                view! {
+                                                    <div style="text-align: center; margin-bottom: 20px; font-size: 18px; font-weight: 700; color: #40a7e3;">
+                                                        {format!("{}/{}", current, target)}
+                                                    </div>
+                                                }.into_view()
+                                            } else {
+                                                view! { <div></div> }.into_view()
+                                            }
+                                        })}
+                                        
+                                        <h2>{q.text.clone()}</h2>
+                                        <div class="code-block" style="background: #2d2d2d; border-radius: 12px; padding: 15px; box-shadow: inset 0 2px 4px rgba(0,0,0,0.3);">
+                                            {render_code_view(q.clone(), selected, toggle_selection)}
+                                        </div>
+                                        <button 
+                                            class="verify-btn"
+                                            on:click=move |_| {
+                                                if let Some(token) = session_param.clone() {
+                                                    let ans: Vec<usize> = selected.get().into_iter().collect();
+                                                    verify_action.dispatch((token, ans));
+                                                }
+                                            }
+                                        >
+                                            "Verify Answer"
+                                        </button>
+                                        {move || verify_action.value().get().map(|res| match res {
+                                            Ok(r) => {
+                                                if r.next_question.is_some() {
+                                                    view! { <p class="message-info">{r.message.clone()}</p> }.into_view()
+                                                } else if r.success {
+                                                    view! { <p class="message-success">{r.message.clone()}</p> }.into_view()
+                                                } else {
+                                                    view! { <p class="message-incorrect">{r.message.clone()}</p> }.into_view()
+                                                }
+                                            },
+                                            Err(e) => view! { <p class="message-incorrect">{format!("An error occurred: {}", e)}</p> }.into_view(),
+                                        })}
+                                    </div>
+                                }.into_view()
+                            },
+                            None => {
+                                if session_param.is_none() {
+                                    view! {
+                                        <div style="text-align: center; margin-top: 50px; opacity: 0.7;">
+                                            <p>"No session found. Please start verification from the Telegram bot."</p>
+                                        </div>
+                                    }.into_view()
+                                } else if let Some(Err(e)) = quiz_resource.get() {
+                                    view! { 
+                                        <div class="message-incorrect">
+                                            <p>"Error loading quiz: " {e.to_string()}</p>
+                                        </div> 
+                                    }.into_view()
+                                } else {
+                                    view! { <p>"Preparing your security quiz..."</p> }.into_view()
+                                }
+                            }
                         }
-                    }
-                }}
-            </Suspense>
+                    }}
+                </div>
+            </Transition>
         </div>
     }
 }

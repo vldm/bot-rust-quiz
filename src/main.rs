@@ -55,7 +55,7 @@ async fn main() {
     let listener = TcpListener::bind(addr).await.unwrap();
 
     // 4. Run both
-    let bot_handle = bot::run_bot(bot);
+    let bot_handle = bot::run_bot(bot, session_store.clone());
     let server_handle = axum::serve(listener, app);
 
     tokio::select! {
@@ -70,7 +70,14 @@ async fn file_and_error_handler(
     req: Request<Body>,
 ) -> axum::response::Response {
     let root = options.site_root.clone();
-    let res = get_static_file(uri.clone(), &root).await.unwrap();
+    let res = get_static_file(uri.clone(), &root)
+        .await
+        .unwrap_or_else(|_| {
+            axum::response::Response::builder()
+                .status(axum::http::StatusCode::NOT_FOUND)
+                .body(Body::from("Not Found"))
+                .unwrap()
+        });
 
     if res.status() == axum::http::StatusCode::OK {
         res.into_response()

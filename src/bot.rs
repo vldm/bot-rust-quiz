@@ -1,11 +1,12 @@
 use std::error::Error;
 use teloxide::{
     prelude::*,
-    types::{ChatMember, ChatPermissions, InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo},
+    types::{ChatPermissions, InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo},
     utils::command::BotCommands,
 };
+use bot_rust_quiz::quiz::store::SessionStore;
 
-pub async fn run_bot(bot: Bot) -> Result<(), Box<dyn Error + Send + Sync>> {
+pub async fn run_bot(bot: Bot, session_store: SessionStore) -> Result<(), Box<dyn Error + Send + Sync>> {
     let handler = dptree::entry()
         .inspect(|_u: Update| {
             // Log all updates for debugging
@@ -18,7 +19,11 @@ pub async fn run_bot(bot: Bot) -> Result<(), Box<dyn Error + Send + Sync>> {
                 .endpoint(command_handler),
         );
 
-    Dispatcher::builder(bot, handler).build().dispatch().await;
+    Dispatcher::builder(bot, handler)
+        .dependencies(dptree::deps![session_store])
+        .build()
+        .dispatch()
+        .await;
 
     Ok(())
 }
@@ -29,35 +34,39 @@ enum Command {
     Start(String), // Accept start parameter
 }
 
-async fn command_handler(bot: Bot, msg: Message, cmd: Command) -> ResponseResult<()> {
+async fn command_handler(bot: Bot, msg: Message, cmd: Command, store: SessionStore) -> ResponseResult<()> {
     match cmd {
         Command::Start(payload) => {
-            // Parse the payload: format is "verify_CHATID_USERID"
-            if let Some(data) = payload.strip_prefix("verify_") {
-                let parts: Vec<&str> = data.split('_').collect();
-                if parts.len() == 2 {
-                    if let (Ok(chat_id), Ok(_user_id)) =
-                        (parts[0].parse::<i64>(), parts[1].parse::<u64>())
-                    {
-                        // Send Web App button in private chat
-                        let base_url = std::env::var("WEB_APP_URL")
-                            .unwrap_or_else(|_| "https://google.com".to_string());
-                        let web_app_url = format!("{}/?chat_id={}", base_url, chat_id);
-
-                        let button = InlineKeyboardButton::url(
-                            "🔐 Verify I'm Human",
-                            web_app_url.parse().unwrap(),
-                        );
-                        let keyboard = InlineKeyboardMarkup::new(vec![vec![button]]);
-
-                        bot.send_message(
-                            msg.chat.id,
-                            "Click the button below to complete the verification quiz:",
-                        )
-                        .reply_markup(keyboard)
-                        .await?;
-                    }
+            // Parse the payload: format is "verify_SESSIONHASH"
+            if let Some(session_hash) = payload.strip_prefix("verify_") {
+                if !store.contains(session_hash) {
+                    bot.send_message(
+                        msg.chat.id,
+                        "⚠️ This verification link is invalid or has expired. Please rejoin the group to request a new verification.",
+                    )
+                    .await?;
+                    return Ok(());
                 }
+
+                // Send Web App button in private chat
+                let base_url = std::env::var("WEB_APP_URL")
+                    .unwrap_or_else(|_| "https://google.com".to_string());
+                let web_app_url = format!("{}/?session={}", base_url, session_hash);
+
+                let button = InlineKeyboardButton::web_app(
+                    "🔐 Verify I'm Human",
+                    WebAppInfo {
+                        url: web_app_url.parse().unwrap(),
+                    },
+                );
+                let keyboard = InlineKeyboardMarkup::new(vec![vec![button]]);
+
+                bot.send_message(
+                    msg.chat.id,
+                    "Click the button below to complete the verification quiz:",
+                )
+                .reply_markup(keyboard)
+                .await?;
             } else {
                 bot.send_message(
                     msg.chat.id,
@@ -70,7 +79,7 @@ async fn command_handler(bot: Bot, msg: Message, cmd: Command) -> ResponseResult
     Ok(())
 }
 
-async fn chat_member_handler(bot: Bot, chat_member: ChatMemberUpdated) -> ResponseResult<()> {
+async fn chat_member_handler(bot: Bot, chat_member: ChatMemberUpdated, store: SessionStore) -> ResponseResult<()> {
     // Check if the new state is "Member" and old state was "Left" or "Restricted" (joining)
     // Or simpler: if the new member is present in the update.
 
@@ -80,6 +89,7 @@ async fn chat_member_handler(bot: Bot, chat_member: ChatMemberUpdated) -> Respon
 
     let user_id = chat_member.old_chat_member.user.id;
     let chat_id = chat_member.chat.id;
+    let user_id_raw = user_id.0;
 
     // Check if it's a join event (naive check: was not member, now is member)
     // Actually `ChatMemberUpdated` has `old_chat_member` and `new_chat_member`.
@@ -95,21 +105,25 @@ async fn chat_member_handler(bot: Bot, chat_member: ChatMemberUpdated) -> Respon
         bot.restrict_chat_member(chat_id, user_id, permissions)
             .await?;
 
+        // Generate a session hash and share it with the user for WebApp verification
+        let session_hash = store.create_session(chat_id.0, user_id_raw);
+
         // 2. Send direct PM to user with verification link
         let me = bot.get_me().await?;
         let bot_username = me.username.as_ref().map(|s| s.as_str()).unwrap_or("your_bot");
         let deep_link = format!(
-            "https://t.me/{}?start=verify_{}_{}",
-            bot_username, chat_id, user_id
+            "https://t.me/{}?start=verify_{}",
+            bot_username,
+            session_hash.clone()
         );
 
         // Create Web App button for private message
         let web_app_button = InlineKeyboardButton::web_app(
             "🔐 Verify I'm Human",
             WebAppInfo {
-                url: format!("{}/?chat_id={}", 
+                url: format!("{}/?session={}", 
                     std::env::var("WEB_APP_URL").unwrap_or_else(|_| "https://google.com".to_string()),
-                    chat_id
+                    session_hash
                 ).parse().unwrap(),
             },
         );
@@ -143,7 +157,7 @@ async fn chat_member_handler(bot: Bot, chat_member: ChatMemberUpdated) -> Respon
                     chat_id,
                     format!(
                         "Welcome <a href=\"tg://user?id={}\">User</a>! Click the button to verify:",
-                        user_id
+                        user_id_raw
                     ),
                 )
                 .parse_mode(teloxide::types::ParseMode::Html)

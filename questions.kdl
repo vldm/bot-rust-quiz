@@ -5,7 +5,7 @@ question "borrow-checker" {
     let mut s = String::from("hello");
     let r1 = &s;
     let r2 = &s;
-    let r3 = &mut s; // Error here
+    let r3 = &mut s;
     println!("{}, {}, and {}", r1, r2, r3);
 }"#
     correct-lines 4
@@ -22,7 +22,7 @@ question "ownership" {
     option "Compiles and prints hello"
     option "Compiles and prints nothing"
     option "Compilation Error (value used after move)"
-    correct-index 2
+    correct-indices 2
 }
 
 question "option-unwrap" {
@@ -35,7 +35,7 @@ question "option-unwrap" {
     option "Accessing null pointer"
     option "Unwrapping a None value"
     option "Integer overflow"
-    correct-index 1
+    correct-indices 1
 }
 
 question "mutability-error" {
@@ -79,7 +79,7 @@ question "array-indexing" {
     option "v[0]"
     option "v(0)"
     option "v.first"
-    correct-index 0
+    correct-indices 0
 }
 
 question "semicolons" {
